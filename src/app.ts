@@ -19,36 +19,68 @@ app.post('/api/riders/:id/offers/:offerId/accept',route(async(req,res)=>{const c
 app.get('/api/orders/:id/track',route(async(req,res)=>{const exists=await pool.query('SELECT 1 FROM orders WHERE id=$1',[req.params.id]);if(!exists.rowCount)return void bad(res,'not found',404);res.setHeader('Content-Type','text/event-stream');res.setHeader('Cache-Control','no-cache, no-transform');res.setHeader('Connection','keep-alive');res.flushHeaders();res.write('retry: 2000\n\n');let last=Number(req.get('last-event-id')||req.query.since||0);if(!Number.isSafeInteger(last)||last<0)last=0;let busy=false;const poll=async()=>{if(busy||res.writableEnded)return;busy=true;try{const events=await pool.query('SELECT seq,kind,payload FROM events WHERE order_id=$1 AND seq>$2 ORDER BY seq LIMIT 100',[req.params.id,last]);for(const e of events.rows){res.write(`id: ${e.seq}\nevent: ${e.kind}\ndata: ${JSON.stringify(e.payload)}\n\n`);last=Number(e.seq);}res.write(': heartbeat\n\n');}catch{res.end();}finally{busy=false;}};await poll();const timer=setInterval(()=>void poll(),2000);const cutoff=setTimeout(()=>res.end(),55000);res.on('close',()=>{clearInterval(timer);clearTimeout(cutoff);});}));
 app.post('/api/payments/webhook',route(async(req,res)=>{const secret=process.env.PAYMENT_WEBHOOK_SECRET;if(!secret)return void bad(res,'webhook not configured',503);const sig=req.get('x-payment-signature')||'';const expected=createHmac('sha256',secret).update((req as Request & {rawBody?:Buffer}).rawBody||Buffer.alloc(0)).digest('hex');if(sig.length!==expected.length||!timingSafeEqual(Buffer.from(sig),Buffer.from(expected)))return void bad(res,'invalid signature',401);const {eventId,orderId,status}=req.body;if(typeof eventId!=='string'||typeof orderId!=='string'||!['PAID','FAILED','REFUNDED'].includes(status))return void bad(res,'invalid payload');const c=await pool.connect();try{await c.query('BEGIN');const r=await c.query('INSERT INTO payment_events(event_id,order_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING event_id',[eventId,orderId]);if(r.rowCount){await c.query('UPDATE orders SET payment_status=$2 WHERE id=$1',[orderId,status]);await event(orderId,'PAYMENT',{status},c);}await c.query('COMMIT');res.json({received:true,duplicate:!r.rowCount});}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}));
 app.post('/api/support/ask',route(async(req,res)=>{const id=req.body.orderId;const question=req.body.question;if(typeof id!=='string'||typeof question!=='string')return void bad(res,'orderId and question required');const r=await pool.query('SELECT id,status,payment_status,eta_minutes,rider_id FROM orders WHERE id=$1',[id]);if(!r.rows[0])return void bad(res,'order not found',404);const o=r.rows[0];res.json({answer:`Order ${o.id} is ${o.status}. Payment: ${o.payment_status}. ${o.eta_minutes===null?'ETA not available.':`Estimated arrival: ${o.eta_minutes} minutes.`}`,source:{orderId:o.id,status:o.status,paymentStatus:o.payment_status,etaMinutes:o.eta_minutes,riderId:o.rider_id}});}));
-const spec={openapi:'3.0.3',info:{title:'Tomato Live API',version:'1.0.0',description:'Provisional contract; verify against official exam brief.'},paths:Object.fromEntries(['/healthz','/readyz','/api/orders','/api/orders/{id}','/api/orders/{id}/status','/api/orders/{id}/track','/api/riders/{id}/location','/api/riders/{id}/offers','/api/riders/{id}/offers/{offerId}/accept','/api/eval/actors','/api/payments/webhook','/api/support/ask'].map(x=>[x,{get:{summary:x,responses:{'200':{description:'OK'}}},post:{summary:x,responses:{'200':{description:'OK'}}}}]))};
+const docRoutes = [
+  { method: 'get', path: '/healthz', summary: 'Health check' },
+  { method: 'get', path: '/readyz', summary: 'Readiness check' },
+  { method: 'post', path: '/api/orders', summary: 'Create an order' },
+  { method: 'get', path: '/api/orders/{id}', summary: 'Get an order' },
+  { method: 'post', path: '/api/orders/{id}/status', summary: 'Update order status' },
+  { method: 'get', path: '/api/orders/{id}/track', summary: 'Stream order tracking events' },
+  { method: 'post', path: '/api/riders/{id}/location', summary: 'Update rider location' },
+  { method: 'get', path: '/api/riders/{id}/offers', summary: 'Get rider offers' },
+  { method: 'post', path: '/api/riders/{id}/offers/{offerId}/accept', summary: 'Accept an offer' },
+  { method: 'post', path: '/api/eval/actors', summary: 'Evaluation actors' },
+  { method: 'post', path: '/api/payments/webhook', summary: 'Payment webhook' },
+  { method: 'post', path: '/api/support/ask', summary: 'Ask order support' }
+] as const;
+
+const docPaths: Record<string, Record<string, unknown>> = {};
+for (const entry of docRoutes) {
+  const parameters = entry.path.split('/')
+    .filter(part => part.startsWith('{') && part.endsWith('}'))
+    .map(part => ({
+      name: part.slice(1, -1),
+      in: 'path',
+      required: true,
+      schema: { type: 'string' }
+    }));
+  (docPaths[entry.path] ??= {})[entry.method] = {
+    summary: entry.summary,
+    ...(parameters.length ? { parameters } : {}),
+    responses: { '200': { description: 'Successful response' } }
+  };
+}
+
+const spec = {
+  openapi: '3.0.3',
+  info: {
+    title: 'Tomato Live API',
+    version: '1.0.0',
+    description: 'Route overview. Request and response schemas are not included.'
+  },
+  paths: docPaths
+};
+
+app.get('/openapi.json', (_req, res) => res.json(spec));
+
 app.get('/docs', (_req, res) => {
-  res.type('html').send(`
-    <!DOCTYPE html>
-    <html>
-      <head>
-        <title>Tomato Live API</title>
-        <link rel="stylesheet"
-          href="https://unpkg.com/swagger-ui-dist@5.11.0/swagger-ui.css">
-      </head>
-      <body>
-      <h1>Tomato Live API</h1>
-      <ul>
-        ${Object.keys(spec.paths)
-          .map(path => `<li><code>${path}</code></li>`)
-          .join('')}
-      </ul>
-        <div id="swagger-ui"></div>
-        <script src="https://unpkg.com/swagger-ui-dist@5.11.0/swagger-ui-bundle.js"></script>
-        <script>
-          window.onload = () => {
-            SwaggerUIBundle({
-              spec: ${JSON.stringify(spec)},
-              dom_id: '#swagger-ui'
-            });
-          };
-        </script>
-      </body>
-    </html>
-  `);
+  const rows = docRoutes.map(entry =>
+    '<tr><td>' + entry.method.toUpperCase() + '</td><td><code>' +
+    entry.path + '</code></td><td>' + entry.summary + '</td></tr>'
+  ).join('');
+
+  res.type('html').send(
+    '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+    '<title>Tomato Live API</title><style>' +
+    'body{font-family:system-ui,sans-serif;margin:2rem auto;padding:0 1rem;max-width:960px}' +
+    'table{border-collapse:collapse;width:100%}td,th{padding:.65rem;text-align:left;border-bottom:1px solid #ddd}' +
+    'code{overflow-wrap:anywhere} .scroll{overflow-x:auto}' +
+    '</style></head><body><h1>Tomato Live API</h1>' +
+    '<p>Available routes. <a href="/openapi.json">OpenAPI JSON</a></p>' +
+    '<div class="scroll"><table><thead><tr><th>Method</th><th>Path</th><th>Description</th></tr></thead><tbody>' +
+    rows + '</tbody></table></div></body></html>'
+  );
 });
 app.use((err:Error,_req:Request,res:Response,_next:NextFunction)=>{console.error(err);if(err.message.includes('invalid input syntax for type uuid'))return void bad(res,'invalid id',400);res.status(500).json({error:'internal error'});});
 export default app;
