@@ -21,6 +21,29 @@ app.get('/api/orders/:id/track',route(async(req,res)=>{const exists=await pool.q
 app.post('/api/payments/webhook',route(async(req,res)=>{const secret=process.env.PAYMENT_WEBHOOK_SECRET;if(!secret)return void bad(res,'webhook not configured',503);const sig=req.get('x-payment-signature')||'';const expected=createHmac('sha256',secret).update((req as Request & {rawBody?:Buffer}).rawBody||Buffer.alloc(0)).digest('hex');if(sig.length!==expected.length||!timingSafeEqual(Buffer.from(sig),Buffer.from(expected)))return void bad(res,'invalid signature',401);const {eventId,orderId,status}=req.body;if(typeof eventId!=='string'||typeof orderId!=='string'||!['PAID','FAILED','REFUNDED'].includes(status))return void bad(res,'invalid payload');const c=await pool.connect();try{await c.query('BEGIN');const r=await c.query('INSERT INTO payment_events(event_id,order_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING event_id',[eventId,orderId]);if(r.rowCount){await c.query('UPDATE orders SET payment_status=$2 WHERE id=$1',[orderId,status]);await event(orderId,'PAYMENT',{status},c);}await c.query('COMMIT');res.json({received:true,duplicate:!r.rowCount});}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}));
 app.post('/api/support/ask',route(async(req,res)=>{const id=req.body.orderId;const question=req.body.question;if(typeof id!=='string'||typeof question!=='string')return void bad(res,'orderId and question required');const r=await pool.query('SELECT id,status,payment_status,eta_minutes,rider_id FROM orders WHERE id=$1',[id]);if(!r.rows[0])return void bad(res,'order not found',404);const o=r.rows[0];res.json({answer:`Order ${o.id} is ${o.status}. Payment: ${o.payment_status}. ${o.eta_minutes===null?'ETA not available.':`Estimated arrival: ${o.eta_minutes} minutes.`}`,source:{orderId:o.id,status:o.status,paymentStatus:o.payment_status,etaMinutes:o.eta_minutes,riderId:o.rider_id}});}));
 const spec={openapi:'3.0.3',info:{title:'Tomato Live API',version:'1.0.0',description:'Provisional contract; verify against official exam brief.'},paths:Object.fromEntries(['/healthz','/readyz','/api/orders','/api/orders/{id}','/api/orders/{id}/status','/api/orders/{id}/track','/api/riders/{id}/location','/api/riders/{id}/offers','/api/riders/{id}/offers/{offerId}/accept','/api/eval/actors','/api/payments/webhook','/api/support/ask'].map(x=>[x,{get:{summary:x,responses:{'200':{description:'OK'}}},post:{summary:x,responses:{'200':{description:'OK'}}}}]))};
-app.use('/docs',swaggerUi.serve,swaggerUi.setup(spec));
+app.get('/docs', (_req, res) => {
+  res.type('html').send(`
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <title>Tomato Live API</title>
+        <link rel="stylesheet"
+          href="https://unpkg.com/swagger-ui-dist@5.11.0/swagger-ui.css">
+      </head>
+      <body>
+        <div id="swagger-ui"></div>
+        <script src="https://unpkg.com/swagger-ui-dist@5.11.0/swagger-ui-bundle.js"></script>
+        <script>
+          window.onload = () => {
+            SwaggerUIBundle({
+              spec: ${JSON.stringify(spec)},
+              dom_id: '#swagger-ui'
+            });
+          };
+        </script>
+      </body>
+    </html>
+  `);
+});
 app.use((err:Error,_req:Request,res:Response,_next:NextFunction)=>{console.error(err);if(err.message.includes('invalid input syntax for type uuid'))return void bad(res,'invalid id',400);res.status(500).json({error:'internal error'});});
 export default app;
