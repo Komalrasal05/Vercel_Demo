@@ -1,7 +1,6 @@
 import express,{type Request,type Response,type NextFunction} from 'express';
 import cors from 'cors';
 import {randomUUID,timingSafeEqual,createHmac} from 'node:crypto';
-import swaggerUi from 'swagger-ui-express';
 import {pool,redis,enqueue,event} from './infra.js';
 import {km} from './geo.js';
 const app=express();app.use(cors());app.use(express.json({limit:'1mb',verify:(req,_res,buf)=>{(req as Request & {rawBody?:Buffer}).rawBody=Buffer.from(buf);}}));
