@@ -30,6 +30,12 @@ app.get('/docs', (_req, res) => {
           href="https://unpkg.com/swagger-ui-dist@5.11.0/swagger-ui.css">
       </head>
       <body>
+      <h1>Tomato Live API</h1>
+      <ul>
+        ${Object.keys(spec.paths)
+          .map(path => `<li><code>${path}</code></li>`)
+          .join('')}
+      </ul>
         <div id="swagger-ui"></div>
         <script src="https://unpkg.com/swagger-ui-dist@5.11.0/swagger-ui-bundle.js"></script>
         <script>
