@@ -1,0 +1,8 @@
+CREATE TABLE IF NOT EXISTS riders (id text PRIMARY KEY, lat double precision NOT NULL, lng double precision NOT NULL, capacity integer NOT NULL DEFAULT 1 CHECK(capacity>0), active boolean NOT NULL DEFAULT true, updated_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS orders (id uuid PRIMARY KEY, customer_id text NOT NULL, lat double precision NOT NULL, lng double precision NOT NULL, status text NOT NULL DEFAULT 'CREATED' CHECK(status IN ('CREATED','OFFERED','ASSIGNED','PICKED_UP','DELIVERED','CANCELLED')), rider_id text REFERENCES riders(id), payment_status text NOT NULL DEFAULT 'PENDING', idempotency_key text UNIQUE, eta_minutes integer, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS offers (id uuid PRIMARY KEY, order_id uuid NOT NULL REFERENCES orders(id), rider_id text NOT NULL REFERENCES riders(id), status text NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING','ACCEPTED','EXPIRED','REJECTED')), expires_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS offers_rider_idx ON offers(rider_id,status);
+CREATE UNIQUE INDEX IF NOT EXISTS single_accepted_offer ON offers(order_id) WHERE status='ACCEPTED';
+CREATE TABLE IF NOT EXISTS events (seq bigserial PRIMARY KEY, order_id uuid NOT NULL REFERENCES orders(id), kind text NOT NULL, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS events_order_seq ON events(order_id,seq);
+CREATE TABLE IF NOT EXISTS payment_events (event_id text PRIMARY KEY, order_id uuid REFERENCES orders(id), received_at timestamptz NOT NULL DEFAULT now());
